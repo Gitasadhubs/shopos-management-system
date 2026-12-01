@@ -5,7 +5,8 @@ database with it; Docker is not needed. 64-bit Windows 10 (1809) or later, about
 
 ## Install
 
-Run `ShopOS-Setup-x.y.z.exe` as an administrator. It is not code-signed yet, so Windows SmartScreen
+[Download ShopOS-Setup.exe](https://github.com/Gitasadhubs/shopos-management-system/releases/latest/download/ShopOS-Setup.exe)
+and run it as an administrator. It is not code-signed yet, so Windows SmartScreen
 may say the publisher is unknown: **More info**, **Run anyway**. Then open **ShopOS** from the desktop,
 and enter your shop's name, country and your own sign-in. That account is the owner.
 
@@ -82,7 +83,10 @@ up inside. The bundled Node.js, MariaDB and WinSW versions and their checksums a
 `packaging/windows/versions.json`.
 
 On GitHub, **Actions → Windows installer** builds it, installs it on a clean Windows machine and tests
-it. Pushing a tag such as `v1.0.0` also makes a draft release with the installer attached.
+it. Pushing a tag such as `v1.0.0` does the same and, if it passes, publishes the release with the
+installer, which the website's download button then serves.
+
+`packaging/windows/site-screenshots.mjs` takes the website's screenshots from a fresh throwaway install.
 
 `packaging/windows/smoke-test.mjs <address>` checks a fresh install. It creates data, so never run it
 against a shop in use.

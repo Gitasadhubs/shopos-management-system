@@ -19,8 +19,8 @@ Website: [getshopos.online](https://getshopos.online)
 For one shop on one computer. Nothing else to install, no subscription, and the data stays on the
 machine.
 
-1. Download `ShopOS-Setup-x.y.z.exe` from
-   [Releases](https://github.com/Gitasadhubs/shopos-management-system/releases/latest).
+1. **[Download ShopOS-Setup.exe](https://github.com/Gitasadhubs/shopos-management-system/releases/latest/download/ShopOS-Setup.exe)**
+   (older versions: [Releases](https://github.com/Gitasadhubs/shopos-management-system/releases)).
 2. Run it. Windows may warn that the publisher is unknown (the installer is not code-signed yet):
    choose **More info**, then **Run anyway**.
 3. Open **ShopOS** from the desktop and set up your shop.

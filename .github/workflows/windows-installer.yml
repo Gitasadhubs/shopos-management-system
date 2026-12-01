@@ -1,7 +1,7 @@
 # Builds the Windows installer, installs it on a clean Windows machine and checks it works.
 #   A push to dev or a pull request that touches what the installer is made of: test only.
 #   Run by hand (Actions → Windows installer → Run workflow): the installer is kept as an artifact.
-#   Push a tag like v1.0.0: the same, and a draft release with the installer is made for you to publish.
+#   Push a tag like v1.0.0: the same, and if it passes, a public release with the installer.
 name: Windows installer
 
 on:
@@ -79,8 +79,9 @@ jobs:
           retention-days: 14
 
   release:
-    name: Draft release
+    name: Publish release
     runs-on: ubuntu-24.04
+    # Only after the install test passed, and only for a version tag.
     needs: build
     if: github.ref_type == 'tag'
     permissions:
@@ -90,7 +91,23 @@ jobs:
         with:
           name: ShopOS-Setup
           path: dist
-      # A draft: nothing is public until you read it and press Publish.
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --title "ShopOS ${GITHUB_REF_NAME#v}" --notes "Windows installer. How to install, back up and update, docs/windows.md in the repository."
+      # ShopOS-Setup.exe keeps the same name in every release, so the website's download button
+      # (releases/latest/download/ShopOS-Setup.exe) always gets the newest one.
+      - name: Publish
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          cp "dist/ShopOS-Setup-$version.exe" dist/ShopOS-Setup.exe
+          hash=$(sha256sum dist/ShopOS-Setup.exe | cut -d' ' -f1)
+          echo "$hash  ShopOS-Setup.exe" > dist/ShopOS-Setup.exe.sha256
+          printf '%s\n' \
+            "Free point of sale for one shop on one Windows computer (64-bit Windows 10 or later)." \
+            "" \
+            "Download **ShopOS-Setup.exe** and run it. It is not code-signed yet, so Windows may say the publisher is unknown: More info, then Run anyway." \
+            "" \
+            "SHA-256: \`$hash\`" \
+            "" \
+            "How to install, back up and update: [docs/windows.md](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/windows.md)." > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/ShopOS-Setup.exe dist/ShopOS-Setup.exe.sha256 --repo "$GITHUB_REPOSITORY" --title "ShopOS $version" --notes-file notes.md --latest
         env:
           GH_TOKEN: ${{ github.token }}
