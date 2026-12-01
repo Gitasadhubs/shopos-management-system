@@ -1,9 +1,12 @@
 import { Suspense } from 'react'
-import SetupForm from './setup-form'
-import { LocalSetupPage } from '@/components/auth/local-auth-pages'
+import { headers } from 'next/headers'
+import { LocalSetupPage, StandaloneSetupPage } from '@/components/auth/local-auth-pages'
+import { visitorCountry } from '@/lib/countries'
+import { isStandalone } from '@/lib/edition'
 
-export default function Setup() {
-  return <Suspense fallback={null}>{process.env.SHOPOS_STORAGE === 'mariadb' ? <LocalSetupPage /> : <SetupForm />}</Suspense>
+export default async function Setup() {
+  const page = isStandalone() ? <StandaloneSetupPage suggestedCountry={visitorCountry(await headers())} /> : <LocalSetupPage />
+  return <Suspense fallback={null}>{page}</Suspense>
 }
 
 export const dynamic = 'force-dynamic'

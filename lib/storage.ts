@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto'
+import { access, constants, mkdir, readFile as readDisk, rm, writeFile } from 'node:fs/promises'
+import { dirname, extname, join } from 'node:path'
 import { CreateBucketCommand, DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, PutObjectCommand, S3Client, S3ServiceException } from '@aws-sdk/client-s3'
-import type { FileKind } from '@/lib/file-keys'
+import { parseFileKey, type FileKind } from '@/lib/file-keys'
 import { LocalDataError } from '@/lib/local-db'
 
-// File storage (product photos, payment proofs) on any S3-compatible service: MinIO in the Docker
-// stacks, or AWS S3 / Cloudflare R2 by changing SHOPOS_S3_*. The bucket stays private; browsers get
-// files through /api/files/<key>, which checks who is asking (app/api/files/[...key]/route.ts).
+// File storage (product photos, payment proofs). Either a folder on this machine (SHOPOS_FILES_DIR,
+// the Windows install) or any S3-compatible service: MinIO in the Docker stacks, or AWS S3 /
+// Cloudflare R2 by changing SHOPOS_S3_*. Neither is public; browsers get files through
+// /api/files/<key>, which checks who is asking (app/api/files/[...key]/route.ts).
 // Import this only from route handlers: it loads the S3 SDK. Keys and URLs live in lib/file-keys.ts.
 
 export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024
@@ -13,7 +16,16 @@ export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 const store = globalThis as typeof globalThis & { shoposS3?: S3Client; shoposBucketReady?: Promise<void> }
 
 const bucket = () => process.env.SHOPOS_S3_BUCKET || 'shopos'
-export const storageConfigured = () => Boolean(process.env.SHOPOS_S3_ACCESS_KEY && process.env.SHOPOS_S3_SECRET_KEY)
+const filesDir = () => process.env.SHOPOS_FILES_DIR || ''
+export const storageConfigured = () => Boolean(filesDir() || (process.env.SHOPOS_S3_ACCESS_KEY && process.env.SHOPOS_S3_SECRET_KEY))
+
+// Where a key lives under SHOPOS_FILES_DIR. Only keys of the app's own shape, so a path cannot leave it.
+function diskPath(key: string) {
+  if (!parseFileKey(key)) throw new LocalDataError('File not found.', 404)
+  return join(filesDir(), ...key.split('/'))
+}
+
+const isMissing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === 'ENOENT'
 
 function client() {
   if (!storageConfigured()) throw new LocalDataError('File storage is not set up on this server.', 503, 'storage_unavailable')
@@ -80,12 +92,29 @@ export async function readUpload(request: Request, kind: FileKind): Promise<{ up
 
 export async function saveFile(shopId: string, kind: FileKind, upload: Upload) {
   const key = `shops/${shopId}/${kind}/${randomUUID()}.${upload.ext}`
+  if (filesDir()) {
+    const path = diskPath(key)
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, upload.bytes)
+    return key
+  }
   const s3 = await ready()
   await s3.send(new PutObjectCommand({ Bucket: bucket(), Key: key, Body: upload.bytes, ContentType: upload.type, ContentLength: upload.size }))
   return key
 }
 
 export async function readFile(key: string) {
+  if (filesDir()) {
+    try {
+      const bytes = await readDisk(diskPath(key))
+      // The extension was chosen from the file's contents when it was saved.
+      const type = SIGNATURES.find((item) => `.${item.ext}` === extname(key))?.type ?? 'application/octet-stream'
+      return { body: new Blob([new Uint8Array(bytes)]).stream(), type, size: bytes.length }
+    } catch (error) {
+      if (isMissing(error)) return null
+      throw error
+    }
+  }
   const s3 = await ready()
   try {
     const object = await s3.send(new GetObjectCommand({ Bucket: bucket(), Key: key }))
@@ -99,7 +128,8 @@ export async function readFile(key: string) {
 // Best effort: a leftover file only costs space, so a failed delete never fails the request.
 export async function deleteFile(key: string) {
   try {
-    await (await ready()).send(new DeleteObjectCommand({ Bucket: bucket(), Key: key }))
+    if (filesDir()) await rm(diskPath(key), { force: true })
+    else await (await ready()).send(new DeleteObjectCommand({ Bucket: bucket(), Key: key }))
   } catch (error) {
     console.error('Could not delete stored file', key, error)
   }
@@ -107,6 +137,11 @@ export async function deleteFile(key: string) {
 
 export async function storageHealth() {
   if (!storageConfigured()) return 'off'
+  if (filesDir()) {
+    await mkdir(filesDir(), { recursive: true })
+    await access(filesDir(), constants.W_OK)
+    return 'ok'
+  }
   // Short, so a stalled MinIO cannot make the app's own health check time out.
   await (await ready()).send(new HeadBucketCommand({ Bucket: bucket() }), { abortSignal: AbortSignal.timeout(2000) })
   return 'ok'

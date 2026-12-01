@@ -4,6 +4,8 @@ import { ER_DUP_ENTRY, getPool, isDbError, LocalDataError, withTransaction, type
 import { approvedAffiliateId } from '@/lib/affiliate-core'
 import { createShopWithTrial, SUBSCRIPTION_COLUMNS, subscriptionFromRow, type ShopSubscription } from '@/lib/local-platform'
 import { PLANS, type PlanId } from '@/lib/plans'
+import { getCountry } from '@/lib/countries'
+import { isStandalone } from '@/lib/edition'
 import { sendInviteEmail, sendPasswordResetEmail, sendVerificationEmail } from '@/lib/mailer'
 import { dummyPasswordHash, hashPassword, verifyPassword } from '@/lib/password'
 import type { Role } from '@/lib/permissions'
@@ -28,7 +30,10 @@ export type LocalUser = {
 }
 
 // The shop a signed-in user works in, with what its subscription allows.
-export type SessionShop = { id: string; name: string; timezone: string; subscription: ShopSubscription }
+// country: ISO code, the key to lib/countries (currency, language, tax, receipts).
+// locale: for numbers and dates; receipt: invoice prefix and number padding. Both from the country
+// (lib/countries).
+export type SessionShop = { id: string; name: string; timezone: string; country: string; currency: string; locale: string; language: string; receipt: { prefix: string; padding: number }; subscription: ShopSubscription }
 export type SessionUser = LocalUser & { shop: SessionShop | null }
 
 export type PendingInvite = { id: string; email: string; full_name: string | null; role: Role; created_at: string; expires_at: string }
@@ -118,7 +123,7 @@ export async function getSessionUser(token: string | undefined): Promise<Session
   const pool = await getPool()
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT ${USER_COLUMNS.split(', ').map((column) => `users.${column}`).join(', ')}, sessions.last_seen_at AS session_seen_at,
-       shops.name AS shop_name, shops.timezone AS shop_timezone, ${SUBSCRIPTION_COLUMNS}
+       shops.name AS shop_name, shops.timezone AS shop_timezone, shops.country AS shop_country, shops.currency AS shop_currency, shops.language AS shop_language, ${SUBSCRIPTION_COLUMNS}
      FROM sessions JOIN users ON users.id = sessions.user_id
      LEFT JOIN shops ON shops.id = users.shop_id
      LEFT JOIN subscriptions ON subscriptions.shop_id = users.shop_id
@@ -132,7 +137,7 @@ export async function getSessionUser(token: string | undefined): Promise<Session
     await pool.query('UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?', [new Date(), sha256(token)])
   }
   const shop = row.shop_id && row.sub_status
-    ? { id: row.shop_id as string, name: row.shop_name as string, timezone: (row.shop_timezone as string) || DEFAULT_TIMEZONE, subscription: subscriptionFromRow(row) }
+    ? { id: row.shop_id as string, name: row.shop_name as string, timezone: (row.shop_timezone as string) || DEFAULT_TIMEZONE, country: (row.shop_country as string) || 'ZZ', currency: (row.shop_currency as string) || 'PKR', locale: getCountry(row.shop_country).locale, language: (row.shop_language as string) || 'en', receipt: { prefix: getCountry(row.shop_country).receipt.invoicePrefix, padding: getCountry(row.shop_country).receipt.numberPadding }, subscription: subscriptionFromRow(row) }
     : null
   return { ...userFromRow(row), shop }
 }
@@ -189,14 +194,44 @@ async function claimToken(db: PoolConnection, purpose: TokenPurpose, token: stri
 
 // --- setup, signup, login, logout ----------------------------------------------------------
 
-// Once an admin exists that never changes, so a positive answer is remembered.
-const memo = globalThis as typeof globalThis & { shoposHasAdmin?: boolean }
+// Once the first account exists that never changes, so a positive answer is remembered.
+const memo = globalThis as typeof globalThis & { shoposSetUp?: boolean }
 
-export async function hasPlatformAdmin() {
-  if (memo.shoposHasAdmin) return true
-  const [rows] = await (await getPool()).query<RowDataPacket[]>("SELECT 1 FROM users WHERE role = 'admin' LIMIT 1")
-  memo.shoposHasAdmin = rows.length > 0
-  return memo.shoposHasAdmin
+// Whether the first run (/setup) has happened: a platform admin exists, or, on a standalone install
+// (which has none), any account.
+export async function isSetUp() {
+  if (memo.shoposSetUp) return true
+  const [rows] = await (await getPool()).query<RowDataPacket[]>(isStandalone() ? 'SELECT 1 FROM users LIMIT 1' : "SELECT 1 FROM users WHERE role = 'admin' LIMIT 1")
+  memo.shoposSetUp = rows.length > 0
+  return memo.shoposSetUp
+}
+
+// First run of a standalone install: the shop and its owner in one step. There is no email server to
+// confirm an address with, so the owner is verified at once and signed in.
+export async function setUpStandaloneShop(input: { shop_name: string; full_name: string; email: string; password: string; country?: string }, client: ClientInfo) {
+  const email = normalizeEmail(input.email)
+  const passwordHash = await hashPassword(input.password)
+  const result = await withTransaction(async (connection) => {
+    // Two browser tabs submitting at once must not create two shops.
+    const [[lock]] = await connection.query<RowDataPacket[]>("SELECT GET_LOCK('shopos_setup', 10) AS acquired")
+    if (!lock?.acquired) throw new LocalDataError('Setup is busy. Try again.', 503)
+    try {
+      const [existing] = await connection.query<RowDataPacket[]>('SELECT 1 FROM users LIMIT 1')
+      if (existing.length) throw new LocalDataError('ShopOS is already set up. Sign in instead.', 409, 'setup_complete')
+      const shopId = await createShopWithTrial(connection, { name: input.shop_name, country: input.country })
+      const id = randomUUID()
+      const now = new Date()
+      await connection.query(
+        'INSERT INTO users (id, shop_id, email, full_name, password_hash, role, email_verified_at, last_login_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [id, shopId, email, input.full_name.trim(), passwordHash, 'owner', now, now, now, now],
+      )
+      return { user: (await findUserById(connection, id))!, token: await createSession(connection, id, client) }
+    } finally {
+      await connection.query("SELECT RELEASE_LOCK('shopos_setup')")
+    }
+  })
+  memo.shoposSetUp = true
+  return result
 }
 
 // First run only: the person installing ShopOS becomes its platform admin.
@@ -222,13 +257,13 @@ export async function createPlatformAdmin(input: { email: string; full_name: str
       await connection.query("SELECT RELEASE_LOCK('shopos_setup')")
     }
   })
-  memo.shoposHasAdmin = true
+  memo.shoposSetUp = true
   await mailOrFail(sendVerificationEmail(email, user.full_name, token), 'Your account was created, but the confirmation email could not be sent. Check the mail settings, then use "Send a new link" on the sign-in page.')
   return user
 }
 
 // Public signup: a new shop on a free trial, with the person signing up as its owner.
-export async function signUpShop(input: { shop_name: string; phone?: string; full_name: string; email: string; password: string; ref?: string }, client: ClientInfo) {
+export async function signUpShop(input: { shop_name: string; phone?: string; full_name: string; email: string; password: string; ref?: string; country?: string }, client: ClientInfo) {
   const pool = await getPool()
   const email = normalizeEmail(input.email)
   // New shops per IP per hour; tests raise it with SHOPOS_SIGNUP_LIMIT since they sign up many shops.
@@ -239,7 +274,7 @@ export async function signUpShop(input: { shop_name: string; phone?: string; ful
     const { user, token } = await withTransaction(async (connection) => {
       if (await findUserByEmail(connection, email)) throw new LocalDataError('Someone with this email already has an account. Sign in instead.', 409, 'email_taken')
       // Signed up through a partner's link: the shop is credited to them (unknown or unapproved codes are ignored).
-      const shopId = await createShopWithTrial(connection, { name: input.shop_name, phone: input.phone, referred_by: await approvedAffiliateId(connection, input.ref) })
+      const shopId = await createShopWithTrial(connection, { name: input.shop_name, phone: input.phone, country: input.country, referred_by: await approvedAffiliateId(connection, input.ref) })
       const id = randomUUID()
       const now = new Date()
       await connection.query(
@@ -386,6 +421,28 @@ export async function inviteStaff(actor: SessionUser, input: { email: string; ro
   await mailOrFail(sendInviteEmail(email, actor.full_name, shop.name, input.role, token), 'The invitation was saved, but the email could not be sent. Check the mail settings and send the invitation again.')
 }
 
+// Standalone installs have no email server to send invitations with: the owner creates the account and
+// tells the person their password.
+export async function createStaff(actor: SessionUser, input: { email: string; role: 'manager' | 'cashier'; full_name: string; password: string }) {
+  const shop = ownerShop(actor)
+  const email = normalizeEmail(input.email)
+  const passwordHash = await hashPassword(input.password)
+  try {
+    await withTransaction(async (connection) => {
+      if (await findUserByEmail(connection, email)) throw new LocalDataError('Someone with this email already has an account.', 409, 'email_taken')
+      await assertStaffRoom(connection, shop)
+      const now = new Date()
+      await connection.query(
+        'INSERT INTO users (id, shop_id, email, full_name, password_hash, role, email_verified_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [randomUUID(), shop.id, email, input.full_name.trim(), passwordHash, input.role, now, now, now],
+      )
+    })
+  } catch (error) {
+    if (isDbError(error, ER_DUP_ENTRY)) throw new LocalDataError('Someone with this email already has an account.', 409, 'email_taken')
+    throw error
+  }
+}
+
 export async function revokeInvite(actor: SessionUser, inviteId: string) {
   const shop = ownerShop(actor)
   const [result] = await (await getPool()).query<ResultSetHeader>(
@@ -424,9 +481,12 @@ export async function acceptInvite(token: string, input: { full_name: string; pa
   }
 }
 
-export async function updateStaff(actor: SessionUser, userId: string, changes: { role?: 'manager' | 'cashier'; is_active?: boolean }) {
+// password: standalone installs only, where a forgotten password cannot be reset by email.
+export async function updateStaff(actor: SessionUser, userId: string, changes: { role?: 'manager' | 'cashier'; is_active?: boolean; password?: string }) {
   const shop = ownerShop(actor)
   if (userId === actor.id) throw new LocalDataError('You cannot change your own role or disable your own account.', 400)
+  if (changes.password !== undefined && !isStandalone()) throw new LocalDataError('Staff reset their own password from the sign-in page.', 403, 'forbidden')
+  const passwordHash = changes.password === undefined ? null : await hashPassword(changes.password)
   return withTransaction(async (connection) => {
     const target = await findUserById(connection, userId)
     // Someone in another shop is reported as missing, not as forbidden.
@@ -434,6 +494,10 @@ export async function updateStaff(actor: SessionUser, userId: string, changes: {
     if (target.role === 'owner') throw new LocalDataError('The owner account cannot be changed here.', 400)
     const now = new Date()
     if (changes.role) await connection.query('UPDATE users SET role = ?, updated_at = ? WHERE id = ?', [changes.role, now, userId])
+    if (passwordHash) {
+      await connection.query('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?', [passwordHash, now, userId])
+      await connection.query('DELETE FROM sessions WHERE user_id = ?', [userId])
+    }
     if (changes.is_active !== undefined) {
       if (changes.is_active && !target.is_active) await assertStaffRoom(connection, shop)
       await connection.query('UPDATE users SET is_active = ?, updated_at = ? WHERE id = ?', [changes.is_active ? 1 : 0, now, userId])

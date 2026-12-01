@@ -1,0 +1,22 @@
+{
+  "node": {
+    "version": "22.23.5",
+    "url": "https://nodejs.org/dist/v22.23.5/node-v22.23.5-win-x64.zip",
+    "sha256": "4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3"
+  },
+  "mariadb": {
+    "version": "11.4.14",
+    "url": "https://downloads.mariadb.org/rest-api/mariadb/11.4.14/mariadb-11.4.14-winx64.zip",
+    "sha256": "9d9b410eb7b65f6616f29d933d76ee90cf7af4ba179a2d437e0f09f5bf6650df"
+  },
+  "winsw": {
+    "version": "2.14.2",
+    "url": "https://github.com/winsw/winsw/releases/download/v2.14.2/WinSW.NET462.exe",
+    "sha256": "362b15af2f8914e56f79b47f464b3ed3b51e11c7aba13a3d33cb536e7e0cdb69"
+  },
+  "winswLicense": {
+    "version": "2.14.2",
+    "url": "https://raw.githubusercontent.com/winsw/winsw/v2.14.2/LICENSE.txt",
+    "sha256": "1cdf703c10a70e5973bf3acf2a5eeabe7746237155b92db2034aeae26fdf7802"
+  }
+}

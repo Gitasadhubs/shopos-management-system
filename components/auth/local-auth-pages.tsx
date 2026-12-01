@@ -8,6 +8,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { CelebrateIllustration, StorefrontIllustration } from '@/components/illustrations'
+import { pickerOptions } from '@/lib/countries'
+import { useCountryOptions } from '@/lib/countries/use-country-options'
 
 // Sign-in pages for self-hosted mode (email + password accounts in MariaDB, see lib/local-auth.ts).
 
@@ -34,7 +36,8 @@ const HIGHLIGHTS = ['Sell fast at the counter, even offline', 'Stock, suppliers 
 // The same, short enough to sit side by side on a phone.
 const CHIPS = ['Works offline', 'Stock & suppliers', 'Customer credit', 'Daily profit']
 
-function AuthShell({ title, subtitle, children, wide = false }: { title: string; subtitle?: string; children: React.ReactNode; wide?: boolean }) {
+// serviceLinks: the website's terms, privacy and partner links; a standalone install leaves them out.
+function AuthShell({ title, subtitle, children, wide = false, serviceLinks = true }: { title: string; subtitle?: string; children: React.ReactNode; wide?: boolean; serviceLinks?: boolean }) {
   return (
     <main className="grid min-h-dvh bg-[#fbfaf7] lg:grid-cols-[1.05fr_1fr]">
       <aside aria-hidden="true" className="relative hidden overflow-hidden text-white shopos-hero lg:flex lg:flex-col lg:justify-between lg:p-12">
@@ -61,9 +64,9 @@ function AuthShell({ title, subtitle, children, wide = false }: { title: string;
             {subtitle && <p className="mt-2 text-sm text-muted-foreground">{subtitle}</p>}
             <div className="mt-6">{children}</div>
           </section>
-          <p className="mt-4 text-center text-xs text-muted-foreground lg:hidden">
+          {serviceLinks && <p className="mt-4 text-center text-xs text-muted-foreground lg:hidden">
             <a href="https://getshopos.online/terms" className="underline-offset-2 hover:underline">Terms</a> · <a href="https://getshopos.online/privacy" className="underline-offset-2 hover:underline">Privacy</a> · <a href={PARTNER_SIGN_IN} className="underline-offset-2 hover:underline">Partner sign in</a>
-          </p>
+          </p>}
         </div>
       </div>
     </main>
@@ -115,7 +118,7 @@ function ResendVerification({ email }: { email: string }) {
   </div>
 }
 
-export function LocalLoginPage() {
+export function LocalLoginPage({ standalone = false }: { standalone?: boolean }) {
   const params = useSearchParams()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -137,7 +140,7 @@ export function LocalLoginPage() {
 
   const notice = params.get('verified') ? 'Email confirmed. Sign in to continue.' : params.get('signed_out') ? 'You have been signed out.' : ''
   return (
-    <AuthShell title="Sign in" subtitle="Use the email and password for your ShopOS account.">
+    <AuthShell title="Sign in" subtitle="Use the email and password for your ShopOS account." serviceLinks={!standalone}>
       <form onSubmit={submit} className="grid gap-4">
         {notice && <Notice tone="success">{notice}</Notice>}
         <Field id="login-email" label="Email" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} />
@@ -146,16 +149,22 @@ export function LocalLoginPage() {
         {error?.code === 'unverified' && <ResendVerification email={email} />}
         <SubmitButton busy={busy}>Sign in</SubmitButton>
         <Link href="/forgot-password" className="text-center text-sm font-medium text-emerald-700">Forgot password?</Link>
-        <p className="border-t pt-4 text-center text-sm text-muted-foreground">New to ShopOS? <Link href="/signup" className="font-semibold text-emerald-700">Create your shop</Link> — free for 14 days.</p>
-        <a href={PARTNER_SIGN_IN} className="-mt-1 flex items-center justify-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2.5 text-sm font-medium text-violet-800 hover:bg-violet-100">ShopOS partner? <span className="font-semibold underline underline-offset-2">Partner sign in</span></a>
+        {!standalone && <>
+          <p className="border-t pt-4 text-center text-sm text-muted-foreground">New to ShopOS? <Link href="/signup" className="font-semibold text-emerald-700">Create your shop</Link> — free for 14 days.</p>
+          <a href={PARTNER_SIGN_IN} className="-mt-1 flex items-center justify-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2.5 text-sm font-medium text-violet-800 hover:bg-violet-100">ShopOS partner? <span className="font-semibold underline underline-offset-2">Partner sign in</span></a>
+        </>}
       </form>
     </AuthShell>
   )
 }
 
 // Public signup: a new shop on a free trial, with the person signing up as its owner.
-export function LocalSignupPage() {
+// requireCard: trials need a card (admin setting); the owner adds it on Billing after confirming the email.
+export function LocalSignupPage({ requireCard = false, suggestedCountry = 'ZZ' }: { requireCard?: boolean; suggestedCountry?: string }) {
   const [form, setForm] = useState({ shop_name: '', full_name: '', phone: '', email: '', password: '', confirm: '' })
+  // Pre-filled from the visitor's location; sets the shop's currency, language, tax and time zone.
+  const [country, setCountry] = useState(suggestedCountry === 'ZZ' ? '' : suggestedCountry)
+  const options = pickerOptions(useCountryOptions(), country)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [created, setCreated] = useState('')
@@ -178,7 +187,7 @@ export function LocalSignupPage() {
     if (problem) return setError(problem)
     setBusy(true)
     setError('')
-    const result = await post<{ email: string }>('/api/auth/signup', { shop_name: form.shop_name, full_name: form.full_name, phone: form.phone, email: form.email, password: form.password, ...(ref ? { ref } : {}) })
+    const result = await post<{ email: string }>('/api/auth/signup', { shop_name: form.shop_name, full_name: form.full_name, phone: form.phone, email: form.email, password: form.password, country, ...(ref ? { ref } : {}) })
     setBusy(false)
     if (result.ok || result.code === 'email_failed') setCreated(result.data?.email ?? form.email)
     if (!result.ok) setError(result.error ?? 'Could not create your shop.')
@@ -186,7 +195,7 @@ export function LocalSignupPage() {
 
   if (created) {
     return (
-      <AuthShell title="Check your email" subtitle={`We sent a confirmation link to ${created}. Open it to activate your shop, then sign in.`}>
+      <AuthShell title="Check your email" subtitle={`We sent a confirmation link to ${created}. Open it to activate your shop, then sign in${requireCard ? ' and add your card to start the free trial' : ''}.`}>
         <div className="grid gap-3">
           <CelebrateIllustration className="mx-auto h-28 w-auto" />
           {error && <Notice tone="error">{error}</Notice>}
@@ -199,9 +208,17 @@ export function LocalSignupPage() {
 
   const set = (key: keyof typeof form) => (event: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [key]: event.target.value })
   return (
-    <AuthShell wide title="Create your shop" subtitle="Free for 14 days. No card needed.">
+    <AuthShell wide title="Create your shop" subtitle={requireCard ? 'Free for 14 days. You add a card to start; nothing is charged until the trial ends, and you can cancel any time.' : 'Free for 14 days. No card needed.'}>
       <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
         <div className="sm:col-span-2"><Field id="signup-shop" label="Shop name" required maxLength={120} value={form.shop_name} onChange={set('shop_name')} /></div>
+        <div className="grid gap-1.5 sm:col-span-2">
+          <Label htmlFor="signup-country">Country</Label>
+          <select id="signup-country" required value={country} onChange={(event) => setCountry(event.target.value)} className="h-11 rounded-md border border-input bg-white px-3 text-sm">
+            <option value="" disabled>Choose your country</option>
+            {options.map((option) => <option key={option.code} value={option.code}>{option.name}</option>)}
+          </select>
+          <p className="text-xs text-muted-foreground">Sets your shop&apos;s currency, time zone and receipts. You can change it later in Settings.</p>
+        </div>
         <Field id="signup-name" label="Your name" autoComplete="name" required maxLength={120} value={form.full_name} onChange={set('full_name')} />
         <Field id="signup-phone" label="Phone (optional)" type="tel" autoComplete="tel" maxLength={40} value={form.phone} onChange={set('phone')} />
         <div className="sm:col-span-2"><Field id="signup-email" label="Email" type="email" autoComplete="email" required value={form.email} onChange={set('email')} /></div>
@@ -257,6 +274,63 @@ export function LocalSetupPage() {
         {error && <Notice tone="error">{error}</Notice>}
         <SubmitButton busy={busy}>Create admin account</SubmitButton>
       </form>
+    </AuthShell>
+  )
+}
+
+// First run of a standalone install (lib/edition.ts): the shop and its owner, signed in straight away.
+export function StandaloneSetupPage({ suggestedCountry = 'ZZ' }: { suggestedCountry?: string }) {
+  const [form, setForm] = useState({ shop_name: '', full_name: '', email: '', password: '', confirm: '' })
+  const [country, setCountry] = useState(suggestedCountry === 'ZZ' ? '' : suggestedCountry)
+  const options = pickerOptions(useCountryOptions(), country)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault()
+    const problem = passwordProblem(form.password, form.confirm)
+    if (problem) return setError(problem)
+    setBusy(true)
+    setError('')
+    const result = await post('/api/auth/setup', { shop_name: form.shop_name, full_name: form.full_name, email: form.email, password: form.password, country })
+    if (result.ok) return window.location.assign('/dashboard')
+    setBusy(false)
+    setError(result.error ?? 'Could not set up your shop.')
+  }
+
+  const set = (key: keyof typeof form) => (event: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [key]: event.target.value })
+  return (
+    <AuthShell wide serviceLinks={false} title="Set up your shop" subtitle="This is stored only on this computer. You sign in with the email and password you choose here.">
+      <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+        <div className="sm:col-span-2"><Field id="setup-shop" label="Shop name" required maxLength={120} value={form.shop_name} onChange={set('shop_name')} /></div>
+        <div className="grid gap-1.5 sm:col-span-2">
+          <Label htmlFor="setup-country">Country</Label>
+          <select id="setup-country" required value={country} onChange={(event) => setCountry(event.target.value)} className="h-11 rounded-md border border-input bg-white px-3 text-sm">
+            <option value="" disabled>Choose your country</option>
+            {options.map((option) => <option key={option.code} value={option.code}>{option.name}</option>)}
+          </select>
+          <p className="text-xs text-muted-foreground">Sets your shop&apos;s currency, time zone and receipts. You can change it later in Settings.</p>
+        </div>
+        <Field id="setup-name" label="Your name" autoComplete="name" required maxLength={120} value={form.full_name} onChange={set('full_name')} />
+        <Field id="setup-email" label="Email" type="email" autoComplete="email" required value={form.email} onChange={set('email')} />
+        <Field id="setup-password" label="Password" type="password" autoComplete="new-password" required minLength={MIN_PASSWORD} value={form.password} onChange={set('password')} />
+        <Field id="setup-confirm" label="Confirm password" type="password" autoComplete="new-password" required value={form.confirm} onChange={set('confirm')} />
+        {error && <div className="sm:col-span-2"><Notice tone="error">{error}</Notice></div>}
+        <div className="sm:col-span-2"><SubmitButton busy={busy}>Open my shop</SubmitButton></div>
+      </form>
+    </AuthShell>
+  )
+}
+
+// A standalone install sends no email: passwords are reset on the computer itself.
+export function StandaloneForgotPasswordPage() {
+  return (
+    <AuthShell serviceLinks={false} title="Reset your password">
+      <div className="grid gap-3 text-sm text-stone-700">
+        <p><b>Staff:</b> ask the shop owner to set a new password for you on the Staff page.</p>
+        <p><b>Owner:</b> on the computer where ShopOS is installed, open the Start menu, then <b>ShopOS</b>, then <b>Reset a password</b>.</p>
+        <Link href="/login" className="text-center font-medium text-emerald-700">Back to sign in</Link>
+      </div>
     </AuthShell>
   )
 }

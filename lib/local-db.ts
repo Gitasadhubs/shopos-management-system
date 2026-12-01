@@ -610,6 +610,37 @@ const migrations: string[][] = [
       KEY billing_events_shop_idx (shop_id, received_at)
     ) ${TABLE_OPTIONS}`,
   ],
+  [
+    // Settings for the whole service, changed by platform admins (lib/local-platform.ts, /admin/settings).
+    `CREATE TABLE IF NOT EXISTS platform_settings (
+      name VARCHAR(60) NOT NULL PRIMARY KEY,
+      value VARCHAR(500) NOT NULL,
+      updated_at DATETIME(3) NOT NULL
+    ) ${TABLE_OPTIONS}`,
+    // card_required: the shop signed up while trials needed a card, so it stays read-only until a card
+    // subscription (in its Paddle trial) or a payment is in place.
+    `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS card_required TINYINT(1) NOT NULL DEFAULT 0 AFTER cancel_at_period_end`,
+  ],
+  [
+    // Each shop's country (ISO 3166-1 alpha-2; 'ZZ' = not given), the key to lib/countries: currency,
+    // language, tax, receipts and payment options follow from it. Shops from before are in Pakistan.
+    // Rollback: deploy/rollback/0010-shop-country.sql.
+    `ALTER TABLE shops ADD COLUMN IF NOT EXISTS country CHAR(2) NOT NULL DEFAULT 'PK' AFTER timezone`,
+    `ALTER TABLE shops ADD KEY IF NOT EXISTS shops_country_idx (country)`,
+  ],
+  [
+    // The currency the shop sells in (ISO 4217) and the language of its app, receipts and messages.
+    // New shops take both from their country; existing shops were all PKR, in English.
+    // Rollback: deploy/rollback/0011-shop-currency-language.sql.
+    `ALTER TABLE shops
+      ADD COLUMN IF NOT EXISTS currency CHAR(3) NOT NULL DEFAULT 'PKR' AFTER country,
+      ADD COLUMN IF NOT EXISTS language VARCHAR(5) NOT NULL DEFAULT 'en' AFTER currency`,
+  ],
+  [
+    // 12: "Pay later": the owner starts a plan now and pays by payment_due_at (NULL: nothing owed).
+    // Any recorded payment clears it. Rollback: deploy/rollback/0012-pay-later.sql.
+    `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS payment_due_at DATETIME(3) NULL AFTER card_required`,
+  ],
 ]
 
 // Survives Next dev hot reloads, which would otherwise open a new pool per edit.

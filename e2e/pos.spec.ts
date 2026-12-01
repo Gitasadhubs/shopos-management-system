@@ -22,13 +22,13 @@ test('completes a cash sale with a discount', async ({ page, request }) => {
   await productCard(page, product.name).click()
   await expect(productCard(page, product.name)).toContainText('2')
   await expect(cartQuantity(page, product.name)).toHaveText('2')
-  await expect(page.getByText('Subtotal').locator('..')).toContainText('₨ 200')
+  await expect(page.getByText('Subtotal').locator('..')).toContainText('Rs 200')
 
   await page.getByLabel('Discount').fill('50')
-  await expect(completeButton(page)).toHaveText('Complete sale · ₨ 150')
+  await expect(completeButton(page)).toHaveText('Complete sale · Rs 150')
   await completeButton(page).click()
 
-  await expect(page.getByRole('status')).toHaveText('Sale completed · ₨ 150')
+  await expect(page.getByRole('status')).toHaveText('Sale completed · Rs 150')
   await expect(page.getByText('Select products to begin.')).toBeVisible()
   await expect(page.getByLabel('Discount')).toHaveValue('0')
   await expect(page.getByText(`${product.name} × 2`)).toBeVisible()
@@ -47,7 +47,7 @@ test('records a card sale', async ({ page, request }) => {
   await expect(page.getByLabel('Payment method')).toContainText('Card')
   await completeButton(page).click()
 
-  await expect(page.getByRole('status')).toHaveText('Sale completed · ₨ 300')
+  await expect(page.getByRole('status')).toHaveText('Sale completed · Rs 300')
   const [sale] = await salesFor(request, product.name)
   expect(sale.payment_method).toBe('card')
 })
@@ -61,7 +61,7 @@ test('payment method can be switched back to cash', async ({ page, request }) =>
   await page.getByLabel('Payment method').click()
   await page.getByRole('option', { name: 'Cash', exact: true }).click()
   await completeButton(page).click()
-  await expect(page.getByRole('status')).toHaveText('Sale completed · ₨ 20')
+  await expect(page.getByRole('status')).toHaveText('Sale completed · Rs 20')
   expect((await salesFor(request, product.name))[0].payment_method).toBe('cash')
 })
 
@@ -73,7 +73,7 @@ test('cart + and − buttons change quantity and − removes the line at zero', 
   await page.getByRole('button', { name: `Add one ${product.name}` }).click()
   await page.getByRole('button', { name: `Add one ${product.name}` }).click()
   await expect(cartQuantity(page, product.name)).toHaveText('3')
-  await expect(completeButton(page)).toHaveText('Complete sale · ₨ 90')
+  await expect(completeButton(page)).toHaveText('Complete sale · Rs 90')
 
   await page.getByRole('button', { name: `Remove one ${product.name}` }).click()
   await expect(cartQuantity(page, product.name)).toHaveText('2')
@@ -91,9 +91,9 @@ test('sells several products in one sale', async ({ page, request }) => {
   await productCard(page, bread.name).click()
   await productCard(page, eggs.name).click()
   await page.getByRole('button', { name: `Add one ${eggs.name}` }).click()
-  await expect(completeButton(page)).toHaveText('Complete sale · ₨ 170')
+  await expect(completeButton(page)).toHaveText('Complete sale · Rs 170')
   await completeButton(page).click()
-  await expect(page.getByRole('status')).toHaveText('Sale completed · ₨ 170')
+  await expect(page.getByRole('status')).toHaveText('Sale completed · Rs 170')
   expect((await getProduct(request, bread.name))?.stock_quantity).toBe(3)
   expect((await getProduct(request, eggs.name))?.stock_quantity).toBe(10)
 })
@@ -128,7 +128,7 @@ test('rejects a discount larger than the subtotal', async ({ page, request }) =>
   await openPos(page, product.name)
   await productCard(page, product.name).click()
   await page.getByLabel('Discount').fill('100')
-  await expect(completeButton(page)).toHaveText('Complete sale · ₨ 0')
+  await expect(completeButton(page)).toHaveText('Complete sale · Rs 0')
   await completeButton(page).click()
   await expect(page.getByRole('main').getByRole('alert')).toHaveText('Discount cannot exceed the subtotal.')
   expect((await getProduct(request, product.name))?.stock_quantity).toBe(5)
@@ -150,7 +150,7 @@ test('double-clicking Complete sale records one sale', async ({ page, request })
   await openPos(page, product.name)
   await productCard(page, product.name).click()
   await completeButton(page).dblclick()
-  await expect(page.getByRole('status')).toHaveText('Sale completed · ₨ 10')
+  await expect(page.getByRole('status')).toHaveText('Sale completed · Rs 10')
   expect(await salesFor(request, product.name)).toHaveLength(1)
   expect((await getProduct(request, product.name))?.stock_quantity).toBe(4)
 })
@@ -170,7 +170,7 @@ test('a sale that fails is not duplicated when retried', async ({ page, request 
     await route.abort('connectionreset')
   })
   await completeButton(page).click()
-  await expect(page.getByRole('status').filter({ hasText: 'Saved on this till' })).toContainText('₨ 15')
+  await expect(page.getByRole('status').filter({ hasText: 'Saved on this till' })).toContainText('Rs 15')
   await expect(page.getByText(/Waiting to be sent/)).toHaveCount(0, { timeout: 30_000 })
   expect(await salesFor(request, product.name)).toHaveLength(1)
   expect((await getProduct(request, product.name))?.stock_quantity).toBe(4)
@@ -196,7 +196,7 @@ test('the success message clears when the next sale starts', async ({ page, requ
   await openPos(page, product.name)
   await productCard(page, product.name).click()
   await completeButton(page).click()
-  await expect(page.getByRole('status')).toHaveText('Sale completed · ₨ 5')
+  await expect(page.getByRole('status')).toHaveText('Sale completed · Rs 5')
   await productCard(page, product.name).click()
   await expect(page.getByRole('status')).toHaveCount(0)
 })
@@ -205,9 +205,9 @@ test('decimal prices total to the paisa', async ({ page, request }) => {
   const product = await createProduct(request, { name: uniqueName('Decimal'), sale_price: 33.33, stock_quantity: 10 })
   await openPos(page, product.name)
   for (let i = 0; i < 3; i += 1) await productCard(page, product.name).click()
-  await expect(completeButton(page)).toHaveText('Complete sale · ₨ 99.99')
+  await expect(completeButton(page)).toHaveText('Complete sale · Rs 99.99')
   await completeButton(page).click()
-  await expect(page.getByRole('status')).toHaveText('Sale completed · ₨ 99.99')
+  await expect(page.getByRole('status')).toHaveText('Sale completed · Rs 99.99')
   expect((await salesFor(request, product.name))[0].total).toBe(99.99)
 })
 
@@ -241,12 +241,12 @@ test('cash received shows the change to give and is saved on the sale', async ({
   await completeButton(page).click()
   await expect(page.getByRole('main').getByRole('alert')).toHaveText('Cash received is less than the total.')
   await page.getByLabel('Cash received').fill('500')
-  await expect(page.getByText('Change to give').locator('..')).toContainText('₨ 370')
+  await expect(page.getByText('Change to give').locator('..')).toContainText('Rs 370')
   await completeButton(page).click()
-  await expect(page.getByRole('status')).toHaveText('Sale completed · ₨ 130')
+  await expect(page.getByRole('status')).toHaveText('Sale completed · Rs 130')
   const [sale] = await salesFor(request, product.name)
   expect(sale).toMatchObject({ amount_paid: 500, change_given: 370 })
-  await expect(page.locator('.print-receipt')).toContainText('₨ 370')
+  await expect(page.locator('.print-receipt')).toContainText('Rs 370')
 })
 
 test('category chips filter the product grid', async ({ page, request }) => {
@@ -276,7 +276,7 @@ test('keeps selling offline and sends the sale when the connection is back', asy
   await productCard(page, product.name).click()
   await productCard(page, product.name).click()
   await completeButton(page).click()
-  await expect(page.getByRole('status').filter({ hasText: 'Saved on this till' })).toContainText('₨ 160')
+  await expect(page.getByRole('status').filter({ hasText: 'Saved on this till' })).toContainText('Rs 160')
   await expect(page.getByText('Offline · 1 waiting')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Waiting to be sent (1)' }).or(page.getByText('Waiting to be sent (1)'))).toBeVisible()
   await expect(productCard(page, product.name)).toContainText('Stock 3')
@@ -286,7 +286,8 @@ test('keeps selling offline and sends the sale when the connection is back', asy
   await context.setOffline(false)
   await expect(page.getByText(/Waiting to be sent/)).toHaveCount(0, { timeout: 30_000 })
   await expect(page.getByText(/waiting$/)).toHaveCount(0)
-  expect((await getProduct(request, product.name))?.stock_quantity).toBe(3)
+  // The queue can clear a moment before the server has committed the sale.
+  await expect.poll(async () => (await getProduct(request, product.name))?.stock_quantity, { timeout: 15_000 }).toBe(3)
   const sales = await salesFor(request, product.name)
   expect(sales).toHaveLength(1)
   expect(Number(sales[0].total)).toBe(160)
@@ -316,4 +317,72 @@ test('an offline sale keeps its time and is recorded even if stock ran short', a
   const future = await request.post('/api/sales', { data: { items: [{ product_id: product.id, quantity: 1 }], payment_method: 'cash', offline: true, sold_at: new Date(Date.now() + 86_400_000).toISOString() } })
   expect(future.status()).toBe(201)
   expect(Math.abs(Date.parse((await future.json()).data.created_at) - Date.now())).toBeLessThan(60_000)
+})
+
+// Connection checker (lib/connectivity.ts): the till's status comes from /api/health checks, not from
+// the browser's online flag, and a single failed check does not flip it.
+const connection = (page: Page) => page.locator('[data-connection]')
+
+test('one failed connection check does not take the till offline', async ({ page }) => {
+  await page.goto('/pos')
+  await expect(connection(page)).toHaveAttribute('data-connection', 'online')
+  await page.evaluate(() => {
+    const seen: string[] = []
+    Object.assign(window, { seenConnections: seen })
+    const element = document.querySelector('[data-connection]')!
+    new MutationObserver(() => seen.push(element.getAttribute('data-connection') ?? '')).observe(element, { attributes: true })
+  })
+  let failures = 1
+  await page.route('**/api/health*', (route) => (failures-- > 0 ? route.fulfill({ status: 502, body: 'Bad gateway' }) : route.continue()))
+  await connection(page).click()
+  // The failed check is followed by a quick second one, which succeeds.
+  await expect.poll(() => failures, { timeout: 10_000 }).toBeLessThan(0)
+  await expect(connection(page)).toHaveAttribute('data-connection', 'online')
+  expect(await page.evaluate(() => (window as unknown as { seenConnections: string[] }).seenConnections)).not.toContain('server-down')
+  await expect(page.getByText('Offline', { exact: true })).toHaveCount(0)
+})
+
+test('the till recovers from a dropped network by itself and keeps the cart', async ({ page, context, request }) => {
+  const product = await createProduct(request, { name: uniqueName('Checker Tea'), sale_price: 40, stock_quantity: 5 })
+  await openPos(page, product.name)
+  await productCard(page, product.name).click()
+  await expect(cartQuantity(page, product.name)).toHaveText('1')
+
+  await context.setOffline(true)
+  await expect(connection(page)).toHaveAttribute('data-connection', 'no-network')
+  await expect(page.getByText('Offline', { exact: true })).toBeVisible()
+  await expect(page.getByText(/This device has no network/)).toBeVisible()
+
+  await context.setOffline(false)
+  await expect(connection(page)).toHaveAttribute('data-connection', 'online')
+  await expect(page.getByText(/ · Products and sales are saved by the server\./)).toBeVisible()
+  await expect(page.getByText('Offline', { exact: true })).toHaveCount(0)
+  // No reload happened: the sale in progress is still there and can be completed.
+  await expect(cartQuantity(page, product.name)).toHaveText('1')
+  await completeButton(page).click()
+  await expect(page.getByRole('status').filter({ hasText: 'Sale completed' })).toBeVisible()
+  expect((await getProduct(request, product.name))?.stock_quantity).toBe(4)
+})
+
+test('while the server is down (gateway error) sales stay on the till and are sent when it is back', async ({ page, request }) => {
+  const product = await createProduct(request, { name: uniqueName('Gateway Salt'), sale_price: 30, stock_quantity: 5 })
+  await openPos(page, product.name)
+  await expect(connection(page)).toHaveAttribute('data-connection', 'online')
+
+  // Cloudflare answers, the app behind it does not.
+  await page.route('**/api/health*', (route) => route.fulfill({ status: 530, contentType: 'text/html', body: '<html>Origin is unreachable</html>' }))
+  await page.route('**/api/sales', (route) => (route.request().method() === 'POST' ? route.fulfill({ status: 502, contentType: 'text/html', body: '<html>Bad gateway</html>' }) : route.continue()))
+  await productCard(page, product.name).click()
+  await completeButton(page).click()
+  await expect(page.getByRole('status').filter({ hasText: 'Saved on this till' })).toContainText('Rs 30')
+  await expect(connection(page)).toHaveAttribute('data-connection', 'server-down')
+  await expect(page.getByText(/the ShopOS server is not answering/)).toBeVisible()
+  expect((await getProduct(request, product.name))?.stock_quantity).toBe(5)
+
+  await page.unroute('**/api/sales')
+  await page.unroute('**/api/health*')
+  await expect(connection(page)).toHaveAttribute('data-connection', 'online', { timeout: 30_000 })
+  await expect(page.getByText(/Waiting to be sent/)).toHaveCount(0, { timeout: 30_000 })
+  await expect.poll(async () => (await getProduct(request, product.name))?.stock_quantity, { timeout: 15_000 }).toBe(4)
+  expect(await salesFor(request, product.name)).toHaveLength(1)
 })

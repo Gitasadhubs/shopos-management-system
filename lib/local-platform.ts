@@ -2,9 +2,11 @@ import { randomUUID } from 'node:crypto'
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise'
 import { getPool, iso, likePattern, LocalDataError, PLAN_PRICE_PKR, roundMoney, TRIAL_DAYS, withTransaction, type Queryable } from '@/lib/local-db'
 import { addCommissionForPayment } from '@/lib/affiliate-core'
+import { getCountry } from '@/lib/countries'
+import { isStandalone } from '@/lib/edition'
 import { fileUrl } from '@/lib/file-keys'
 import { addTo, formatMoney, isCurrency, type Currency, type MoneyTotals } from '@/lib/money'
-import { isInterval, monthlyValue, planName, PLANS, type BillingInterval } from '@/lib/plans'
+import { isInterval, monthlyValue, planName, PLANS, type BillingInterval, type CardPlanId } from '@/lib/plans'
 import { addDays, dayKey, dayStart, DEFAULT_TIMEZONE } from '@/lib/time'
 
 // Shops and their subscriptions. Shop owners read their own; platform admins (role 'admin') manage all.
@@ -16,11 +18,18 @@ export type ShopSubscription = {
   plan: string; plan_name: string; state: SubscriptionState; price: number; currency: Currency; interval: BillingInterval; monthly_price: number
   current_period_end: string; days_left: number; can_write: boolean
   provider: 'manual' | 'paddle'; cancel_at_period_end: boolean; past_due: boolean
+  // The trial waits for a card (signed up while trials needed one): read-only until it is added.
+  needs_card: boolean
+  // "Pay later" (payLater): the plan runs until this date and needs a payment by then. null: nothing owed.
+  payment_due: string | null
+  // A standalone install (lib/edition.ts): nothing to subscribe to, so no plan or billing is shown.
+  unlimited?: boolean
 }
 // report_*: the automatic day-end report (lib/day-end.ts).
 export type ShopReportSettings = { report_enabled: boolean; report_time: string; report_email: string | null; report_whatsapp: string | null; report_last_sent_on: string | null }
-export type LocalShop = { id: string; name: string; phone: string | null; address: string | null; receipt_footer: string | null; timezone: string; daily_target: number | null; created_at: string; subscription: ShopSubscription } & ShopReportSettings
-export type ShopInput = { name: string; phone?: string | null; address?: string | null; receipt_footer?: string | null; timezone?: string }
+export type LocalShop = { id: string; name: string; phone: string | null; address: string | null; receipt_footer: string | null; timezone: string; country: string; currency: string; language: string; daily_target: number | null; created_at: string; subscription: ShopSubscription } & ShopReportSettings
+// country: ISO 3166-1 alpha-2 (lib/countries); 'ZZ' when not given.
+export type ShopInput = { name: string; phone?: string | null; address?: string | null; receipt_footer?: string | null; timezone?: string; country?: string; currency?: string; language?: string }
 // Settings saves only the fields it sends; anything left out keeps its value.
 export type ShopUpdate = Partial<ShopInput> & Partial<Omit<ShopReportSettings, 'report_last_sent_on'>> & { daily_target?: number | null }
 export type PaymentMethod = 'bank' | 'jazzcash' | 'easypaisa' | 'cash' | 'card' | 'other'
@@ -45,13 +54,25 @@ export function subscriptionState(status: string, periodEnd: Date | string, now 
 // The subscription columns every shop query reads (lib/local-auth.ts reads them for the session too).
 export const SUBSCRIPTION_COLUMNS = `subscriptions.plan AS sub_plan, subscriptions.status AS sub_status, subscriptions.price AS sub_price,
   subscriptions.currency AS sub_currency, subscriptions.billing_interval AS sub_interval, subscriptions.provider AS sub_provider,
-  subscriptions.provider_status AS sub_provider_status, subscriptions.cancel_at_period_end AS sub_cancel, subscriptions.current_period_end AS sub_period_end`
+  subscriptions.provider_status AS sub_provider_status, subscriptions.cancel_at_period_end AS sub_cancel, subscriptions.current_period_end AS sub_period_end,
+  subscriptions.card_required AS sub_card_required, subscriptions.payment_due_at AS sub_payment_due`
+
+// What every shop of a standalone install has, whatever its subscription row says.
+const standaloneSubscription = (): ShopSubscription => ({
+  plan: 'basic', plan_name: 'Self-hosted', state: 'active', price: 0, currency: 'PKR', interval: 'month', monthly_price: 0,
+  current_period_end: '9999-12-31T00:00:00.000Z', days_left: 36_500, can_write: true,
+  provider: 'manual', cancel_at_period_end: false, past_due: false, needs_card: false, payment_due: null, unlimited: true,
+})
 
 export function subscriptionFromRow(row: RowDataPacket): ShopSubscription {
+  if (isStandalone()) return standaloneSubscription()
   const provider = row.sub_provider === 'paddle' ? 'paddle' : 'manual'
   const cancel = Boolean(row.sub_cancel)
-  const renewing = provider === 'paddle' && !cancel && row.sub_status === 'active'
+  // A card subscription (paid, or in Paddle's free trial) renews by itself; its renewal gets the grace days.
+  const renewing = provider === 'paddle' && !cancel && (row.sub_status === 'active' || row.sub_status === 'trialing')
   const state = subscriptionState(row.sub_status, row.sub_period_end, Date.now(), renewing ? CARD_GRACE_DAYS * DAY : 0)
+  // Signed up while trials needed a card, and has neither a card subscription nor a payment yet.
+  const needsCard = Boolean(row.sub_card_required) && state === 'trialing' && provider !== 'paddle'
   const interval: BillingInterval = isInterval(row.sub_interval) ? row.sub_interval : 'month'
   const price = Number(row.sub_price ?? PLAN_PRICE_PKR)
   const plan = row.sub_plan ?? 'basic'
@@ -65,14 +86,35 @@ export function subscriptionFromRow(row: RowDataPacket): ShopSubscription {
     monthly_price: monthlyValue(price, interval),
     current_period_end: iso(row.sub_period_end),
     days_left: Math.max(0, Math.ceil((new Date(row.sub_period_end).getTime() - Date.now()) / DAY)),
-    can_write: state === 'trialing' || state === 'active',
+    can_write: (state === 'trialing' || state === 'active') && !needsCard,
     provider,
     cancel_at_period_end: cancel,
     past_due: provider === 'paddle' && row.sub_provider_status === 'past_due',
+    needs_card: needsCard,
+    payment_due: row.sub_payment_due ? iso(row.sub_payment_due) : null,
   }
 }
 
-const SHOP_SELECT = `SELECT shops.id, shops.name, shops.phone, shops.address, shops.receipt_footer, shops.timezone, shops.created_at,
+// --- platform settings (/admin/settings) ---------------------------------------------------------
+
+export type PlatformSettings = { require_card_for_trial: boolean }
+const SETTING_DEFAULTS: PlatformSettings = { require_card_for_trial: false }
+
+export async function getPlatformSettings(db?: Queryable): Promise<PlatformSettings> {
+  const [rows] = await (db ?? (await getPool())).query<RowDataPacket[]>('SELECT name, value FROM platform_settings')
+  const stored = Object.fromEntries(rows.map((row) => [row.name as string, row.value as string]))
+  return { require_card_for_trial: stored.require_card_for_trial === undefined ? SETTING_DEFAULTS.require_card_for_trial : stored.require_card_for_trial === 'true' }
+}
+
+export async function setPlatformSettings(changes: Partial<PlatformSettings>) {
+  const pool = await getPool()
+  for (const [name, value] of Object.entries(changes)) {
+    await pool.query('INSERT INTO platform_settings (name, value, updated_at) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value), updated_at = VALUES(updated_at)', [name, String(value), new Date()])
+  }
+  return getPlatformSettings(pool)
+}
+
+const SHOP_SELECT = `SELECT shops.id, shops.name, shops.phone, shops.address, shops.receipt_footer, shops.timezone, shops.country, shops.currency, shops.language, shops.created_at,
   shops.daily_target, shops.report_enabled, shops.report_time, shops.report_email, shops.report_whatsapp, shops.report_last_sent_on,
   ${SUBSCRIPTION_COLUMNS}
   FROM shops JOIN subscriptions ON subscriptions.shop_id = shops.id`
@@ -85,6 +127,9 @@ function shopFromRow(row: RowDataPacket): LocalShop {
     address: row.address,
     receipt_footer: row.receipt_footer,
     timezone: row.timezone || DEFAULT_TIMEZONE,
+    country: row.country || 'ZZ',
+    currency: row.currency || 'PKR',
+    language: row.language || 'en',
     daily_target: row.daily_target === null || row.daily_target === undefined ? null : Number(row.daily_target),
     report_enabled: Boolean(row.report_enabled),
     report_time: row.report_time ?? '22:00',
@@ -110,15 +155,19 @@ export async function logEvent(db: Queryable, shopId: string, event: string, det
 export async function createShopWithTrial(connection: PoolConnection, input: ShopInput & { referred_by?: string | null }) {
   const id = randomUUID()
   const now = new Date()
+  // While trials need a card, the shop starts read-only and its trial starts when the card is added.
+  const cardRequired = (await getPlatformSettings(connection)).require_card_for_trial
+  // The country sets the defaults: time zone and receipt footer here, currency and the rest elsewhere.
+  const country = getCountry(input.country)
   await connection.query(
-    'INSERT INTO shops (id, name, phone, address, receipt_footer, timezone, referred_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    [id, input.name.trim(), input.phone?.trim() || null, input.address?.trim() || null, input.receipt_footer?.trim() || 'Thank you for shopping with us!', input.timezone ?? DEFAULT_TIMEZONE, input.referred_by ?? null, now, now],
+    'INSERT INTO shops (id, name, phone, address, receipt_footer, timezone, country, currency, language, referred_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    [id, input.name.trim(), input.phone?.trim() || null, input.address?.trim() || null, input.receipt_footer?.trim() || country.receipt.footer, input.timezone ?? country.timezone, country.code, input.currency ?? country.currency, input.language ?? country.language, input.referred_by ?? null, now, now],
   )
   await connection.query(
-    'INSERT INTO subscriptions (shop_id, plan, status, price, currency, current_period_end, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    [id, 'basic', 'trialing', PLAN_PRICE_PKR, 'PKR', new Date(now.getTime() + TRIAL_DAYS * DAY), now, now],
+    'INSERT INTO subscriptions (shop_id, plan, status, price, currency, current_period_end, card_required, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    [id, 'basic', 'trialing', PLAN_PRICE_PKR, 'PKR', new Date(now.getTime() + TRIAL_DAYS * DAY), cardRequired ? 1 : 0, now, now],
   )
-  await logEvent(connection, id, 'trial_started', `${TRIAL_DAYS}-day free trial`, null)
+  await logEvent(connection, id, 'trial_started', cardRequired ? `${TRIAL_DAYS}-day free trial, once a card is added` : `${TRIAL_DAYS}-day free trial`, null)
   return id
 }
 
@@ -131,6 +180,9 @@ export async function updateShop(shopId: string, input: ShopUpdate) {
   if (input.address !== undefined) columns.address = text(input.address)
   if (input.receipt_footer !== undefined) columns.receipt_footer = text(input.receipt_footer)
   if (input.timezone !== undefined) columns.timezone = input.timezone || DEFAULT_TIMEZONE
+  if (input.country !== undefined) columns.country = getCountry(input.country).code
+  if (input.currency !== undefined) columns.currency = input.currency.toUpperCase()
+  if (input.language !== undefined) columns.language = input.language
   if (input.daily_target !== undefined) columns.daily_target = input.daily_target && input.daily_target > 0 ? roundMoney(input.daily_target) : null
   if (input.report_enabled !== undefined) columns.report_enabled = input.report_enabled ? 1 : 0
   if (input.report_time !== undefined) columns.report_time = input.report_time
@@ -322,7 +374,7 @@ export async function getShopForAdmin(shopId: string) {
 }
 
 export async function lockSubscription(connection: PoolConnection, shopId: string) {
-  const [rows] = await connection.query<RowDataPacket[]>('SELECT status, current_period_end, currency, provider, cancel_at_period_end FROM subscriptions WHERE shop_id = ? FOR UPDATE', [shopId])
+  const [rows] = await connection.query<RowDataPacket[]>('SELECT status, current_period_end, currency, provider, cancel_at_period_end, payment_due_at FROM subscriptions WHERE shop_id = ? FOR UPDATE', [shopId])
   if (!rows[0]) throw new LocalDataError('Shop not found.', 404)
   return {
     status: rows[0].status as string,
@@ -330,6 +382,7 @@ export async function lockSubscription(connection: PoolConnection, shopId: strin
     currency: (isCurrency(rows[0].currency) ? rows[0].currency : 'PKR') as Currency,
     provider: rows[0].provider as string,
     cancel: Boolean(rows[0].cancel_at_period_end),
+    paymentDue: rows[0].payment_due_at ? new Date(rows[0].payment_due_at) : null,
   }
 }
 
@@ -375,7 +428,34 @@ export async function insertPayment(
     [id, shopId, amount, payment.currency, payment.method, payment.reference, payment.providerRef, payment.months, payment.periodEnd, payment.actorId, now],
   )
   await addCommissionForPayment(connection, shopId, { id, amount, currency: payment.currency, months: payment.months }, now)
+  // Whatever "pay later" left owing is settled by any payment.
+  await connection.query('UPDATE subscriptions SET payment_due_at = NULL WHERE shop_id = ?', [shopId])
   return id
+}
+
+// How long "pay later" gives before the shop must have paid (then it is read-only like an ended trial).
+export const PAY_LATER_DAYS = 7
+
+// "Pay later": the owner starts a card plan now without paying yet. The plan is active until the later
+// of PAY_LATER_DAYS from now and the end of the time it already has (a trial keeps its days), and that
+// date is when payment is due. Once per payment: it cannot be chosen again while something is owed.
+export async function payLater(actorId: string, shopId: string, plan: CardPlanId, interval: BillingInterval) {
+  return withTransaction(async (connection) => {
+    const current = await lockSubscription(connection, shopId)
+    if (current.paymentDue) throw new LocalDataError(`A payment is already due (${formatDay(current.paymentDue)}). Pay it to change your plan.`, 409, 'payment_due')
+    if (current.status === 'suspended') throw new LocalDataError('This shop is suspended. Message us to sort it out.', 409)
+    if (current.provider === 'paddle' && !current.cancel) throw new LocalDataError('This shop already pays by card.', 409)
+    const price = PLANS[plan].prices[interval]
+    if (!price) throw new LocalDataError('This plan is not available.', 400)
+    const now = new Date()
+    const due = new Date(Math.max(current.periodEnd.getTime(), now.getTime() + PAY_LATER_DAYS * DAY))
+    await connection.query(
+      "UPDATE subscriptions SET plan = ?, billing_interval = ?, price = ?, currency = ?, provider = 'manual', status = 'active', current_period_end = ?, payment_due_at = ?, updated_at = ? WHERE shop_id = ?",
+      [plan, interval, price, PLANS[plan].currency, due, due, now, shopId],
+    )
+    await logEvent(connection, shopId, 'pay_later', `${PLANS[plan].name} · ${formatMoney(price, PLANS[plan].currency)} per ${interval} · due ${formatDay(due)}`, actorId)
+    return { plan, interval, payment_due: iso(due) }
+  })
 }
 
 export type SubscriptionAction =
