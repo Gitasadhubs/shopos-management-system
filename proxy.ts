@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
-import { getSessionUser, hasPlatformAdmin } from '@/lib/local-auth'
+import { isStandalone } from '@/lib/edition'
+import { getSessionUser, isSetUp } from '@/lib/local-auth'
 import { sessionCookieName } from '@/lib/local-session'
 import { can, type Permission } from '@/lib/permissions'
 
@@ -8,7 +9,9 @@ export async function proxy(request: NextRequest) {
 }
 
 // Self-hosted mode: email + password accounts in MariaDB (lib/local-auth.ts). The first account
-// (/setup) is the platform admin; shops sign up at /signup.
+// (/setup) is the platform admin; shops sign up at /signup. A standalone install (lib/edition.ts) is one
+// shop: /setup creates it, and these pages do not exist.
+const serviceOnly = /^\/(signup|admin|billing|partner)(\/|$)/
 const publicPaths = ['/login', '/signup', '/forgot-password', '/reset-password', '/verify-email', '/accept-invite', '/setup']
 const signedOutOnly = ['/login', '/signup', '/forgot-password', '/setup']
 const roleRoutes: Array<{ prefix: string; permission: Permission }> = [
@@ -26,6 +29,7 @@ async function selfHostedProxy(request: NextRequest, response: NextResponse) {
   const path = request.nextUrl.pathname
   const redirect = (to: string) => NextResponse.redirect(new URL(to, request.url))
   const isAdminPath = path === '/admin' || path.startsWith('/admin/')
+  if (isStandalone() && serviceOnly.test(path)) return redirect('/')
 
   // The partner program's pages (/partner and each partner's private /partner/<token>) are open to
   // everyone, signed in or not: a partner may also be a shop owner, or the admin checking a page.
@@ -34,8 +38,8 @@ async function selfHostedProxy(request: NextRequest, response: NextResponse) {
   // The admin area does not exist for anyone else, signed in or not.
   if (isAdminPath) return user?.role === 'admin' ? response : NextResponse.rewrite(new URL('/404', request.url))
   if (!user) {
-    // A fresh install has no admin yet: everything leads to setup until one is created.
-    if (!(await hasPlatformAdmin())) return path === '/setup' ? response : redirect('/setup')
+    // A fresh install has no account yet: everything leads to setup until one is created.
+    if (!(await isSetUp())) return path === '/setup' ? response : redirect('/setup')
     if (path === '/setup') return redirect('/login')
     if (publicPaths.includes(path)) return response
     const login = request.nextUrl.clone()

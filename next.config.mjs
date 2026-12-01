@@ -1,9 +1,13 @@
 import { randomUUID } from "node:crypto"
+import { fileURLToPath } from "node:url"
 import withSerwist from "@serwist/next"
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: "standalone",
+  // This folder is the whole project: without this, a lockfile in a parent folder moves the root there and
+  // server.js ends up nested inside .next/standalone (the Windows installer build, packaging/windows).
+  outputFileTracingRoot: fileURLToPath(new URL(".", import.meta.url)),
   poweredByHeader: false,
   typescript: {
     ignoreBuildErrors: true,

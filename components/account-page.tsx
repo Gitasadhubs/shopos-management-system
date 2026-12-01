@@ -64,6 +64,8 @@ export default function AccountPage() {
           </form>
         </CardContent>
       </Card>
+      {/* AGPL-3.0, section 13: people using ShopOS over a network are offered its source. Change the link if you run a changed copy. */}
+      <p className="mt-6 text-xs text-muted-foreground">ShopOS is free software under the GNU AGPL, version 3. <a href="https://github.com/Gitasadhubs/shopos-management-system" target="_blank" rel="noopener" className="font-medium text-emerald-700 underline underline-offset-2">Source code</a></p>
     </section>
   )
 }

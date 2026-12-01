@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The ShopOS web app as a Windows service, run by WinSW (shopos-app.exe next to this file). -->
+<service>
+  <id>ShopOSApp</id>
+  <name>ShopOS</name>
+  <description>ShopOS point of sale. Open it in the browser on this computer.</description>
+  <executable>%BASE%\..\node\node.exe</executable>
+  <arguments>"%BASE%\start.mjs"</arguments>
+  <workingdirectory>%BASE%\..\app</workingdirectory>
+  <env name="NEXT_TELEMETRY_DISABLED" value="1" />
+  <depend>ShopOSDatabase</depend>
+  <startmode>Automatic</startmode>
+  <stoptimeout>15 sec</stoptimeout>
+  <onfailure action="restart" delay="5 sec" />
+  <onfailure action="restart" delay="30 sec" />
+  <onfailure action="restart" delay="60 sec" />
+  <logpath>%ProgramData%\ShopOS\logs</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>5120</sizeThreshold>
+    <keepFiles>4</keepFiles>
+  </log>
+</service>

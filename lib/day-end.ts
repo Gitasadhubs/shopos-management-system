@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise'
+import { isStandalone } from '@/lib/edition'
 import { getPool, iso, roundMoney } from '@/lib/local-db'
 import { listExpenses } from '@/lib/local-expenses'
 import { getShop, type LocalShop } from '@/lib/local-platform'
@@ -202,10 +203,12 @@ function localTime(zone: string, at = new Date()) {
 // not gone out. Several app instances may run this; the UPDATE lets only one of them claim a shop.
 export async function runDueReports() {
   const pool = await getPool()
+  // A standalone install has no subscription that could end.
+  const subscribed = isStandalone() ? '' : " AND subscriptions.status <> 'suspended' AND subscriptions.current_period_end > ?"
   const [shops] = await pool.query<RowDataPacket[]>(
     `SELECT shops.id, shops.timezone, shops.report_time, shops.report_last_sent_on FROM shops JOIN subscriptions ON subscriptions.shop_id = shops.id
-     WHERE shops.report_enabled = 1 AND subscriptions.status <> 'suspended' AND subscriptions.current_period_end > ?`,
-    [new Date()],
+     WHERE shops.report_enabled = 1${subscribed}`,
+    subscribed ? [new Date()] : [],
   )
   for (const row of shops) {
     const today = dayKey(row.timezone)

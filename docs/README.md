@@ -2,6 +2,7 @@
 
 | For | Read |
 |---|---|
+| Installing on one Windows computer | [windows.md](windows.md) — install, backups, updates, building the installer |
 | Launch day | [launch-checklist.md](launch-checklist.md) |
 | Putting ShopOS on a server | [deployment.md](deployment.md) — the one-command installer, certificates, email, updates, backups, moving servers |
 | HTTPS, domains, subdomains | [nginx.md](nginx.md) — certificates, Cloudflare, adding a domain or another site |

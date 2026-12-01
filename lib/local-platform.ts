@@ -3,6 +3,7 @@ import type { PoolConnection, RowDataPacket } from 'mysql2/promise'
 import { getPool, iso, likePattern, LocalDataError, PLAN_PRICE_PKR, roundMoney, TRIAL_DAYS, withTransaction, type Queryable } from '@/lib/local-db'
 import { addCommissionForPayment } from '@/lib/affiliate-core'
 import { getCountry } from '@/lib/countries'
+import { isStandalone } from '@/lib/edition'
 import { fileUrl } from '@/lib/file-keys'
 import { addTo, formatMoney, isCurrency, type Currency, type MoneyTotals } from '@/lib/money'
 import { isInterval, monthlyValue, planName, PLANS, type BillingInterval, type CardPlanId } from '@/lib/plans'
@@ -21,6 +22,8 @@ export type ShopSubscription = {
   needs_card: boolean
   // "Pay later" (payLater): the plan runs until this date and needs a payment by then. null: nothing owed.
   payment_due: string | null
+  // A standalone install (lib/edition.ts): nothing to subscribe to, so no plan or billing is shown.
+  unlimited?: boolean
 }
 // report_*: the automatic day-end report (lib/day-end.ts).
 export type ShopReportSettings = { report_enabled: boolean; report_time: string; report_email: string | null; report_whatsapp: string | null; report_last_sent_on: string | null }
@@ -54,7 +57,15 @@ export const SUBSCRIPTION_COLUMNS = `subscriptions.plan AS sub_plan, subscriptio
   subscriptions.provider_status AS sub_provider_status, subscriptions.cancel_at_period_end AS sub_cancel, subscriptions.current_period_end AS sub_period_end,
   subscriptions.card_required AS sub_card_required, subscriptions.payment_due_at AS sub_payment_due`
 
+// What every shop of a standalone install has, whatever its subscription row says.
+const standaloneSubscription = (): ShopSubscription => ({
+  plan: 'basic', plan_name: 'Self-hosted', state: 'active', price: 0, currency: 'PKR', interval: 'month', monthly_price: 0,
+  current_period_end: '9999-12-31T00:00:00.000Z', days_left: 36_500, can_write: true,
+  provider: 'manual', cancel_at_period_end: false, past_due: false, needs_card: false, payment_due: null, unlimited: true,
+})
+
 export function subscriptionFromRow(row: RowDataPacket): ShopSubscription {
+  if (isStandalone()) return standaloneSubscription()
   const provider = row.sub_provider === 'paddle' ? 'paddle' : 'manual'
   const cancel = Boolean(row.sub_cancel)
   // A card subscription (paid, or in Paddle's free trial) renews by itself; its renewal gets the grace days.

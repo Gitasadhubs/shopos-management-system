@@ -49,7 +49,8 @@ const navigation: NavItem[] = [
   { href: '/account', label: 'nav.account', permission: 'dashboard', icon: UserRound, group: 'Manage', selfHostedOnly: true },
 ]
 
-type Subscription = { state: 'trialing' | 'active' | 'suspended' | 'expired'; days_left: number; current_period_end: string; can_write: boolean; needs_card?: boolean; payment_due?: string | null }
+// unlimited: a standalone install, with no plan or billing to show (lib/edition.ts).
+type Subscription = { state: 'trialing' | 'active' | 'suspended' | 'expired'; days_left: number; current_period_end: string; can_write: boolean; needs_card?: boolean; payment_due?: string | null; unlimited?: boolean }
 
 type SaleRow = {
   id: string
@@ -140,7 +141,8 @@ function AppSidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
   const pathname = usePathname()
   const { role, user, shop, loading, selfHosted, signOut } = useAuth()
   const name = role?.full_name || user?.email?.split('@')[0] || 'Local user'
-  const links = navigation.filter((item) => can(role?.role, item.permission) && (selfHosted || !item.selfHostedOnly))
+  const unlimited = Boolean((shop?.subscription as Subscription | undefined)?.unlimited)
+  const links = navigation.filter((item) => can(role?.role, item.permission) && (selfHosted || !item.selfHostedOnly) && !(unlimited && item.href === '/billing'))
   const groups = (['Workspace', 'Manage'] as const).map((group) => ({ group, items: links.filter((item) => item.group === group) })).filter(({ items }) => items.length)
 
   return <aside className={`${open ? 'fixed inset-y-0 left-0 z-50 flex' : 'hidden'} w-64 shrink-0 flex-col border-r bg-white shadow-sm lg:fixed lg:inset-y-0 lg:left-0 lg:flex`}>
@@ -203,7 +205,7 @@ function Header({ onMenu }: { onMenu: () => void }) {
       <button type="button" aria-label="Open navigation" className="lg:hidden" onClick={onMenu}><Menu /></button>
       <h1 className="text-sm font-semibold text-stone-900">{current}</h1>
       <div className="ml-auto flex items-center gap-2">
-        {subscription && <PlanBadge subscription={subscription} owner={owner} />}
+        {subscription && !subscription.unlimited && <PlanBadge subscription={subscription} owner={owner} />}
         <span className="hidden max-w-48 truncate text-xs text-muted-foreground md:inline">{shop?.name ?? (selfHosted ? 'Self-hosted' : role?.shop_id ? 'Hosted account' : 'Local')}</span>
         <SoundToggle />
       </div>

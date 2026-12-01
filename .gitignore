@@ -40,3 +40,6 @@ certs/*
 /deploy/nginx/sites/*.conf.template
 /docker-compose.override.yml
 .env.demo
+
+# Windows installer builds (packaging/windows/build.ps1)
+/dist-windows/

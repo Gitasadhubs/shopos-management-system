@@ -1,7 +1,12 @@
 {
-  "name": "my-project",
-  "version": "0.1.0",
+  "name": "shopos",
+  "version": "1.0.0",
   "private": true,
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Gitasadhubs/shopos-management-system.git"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build --webpack",

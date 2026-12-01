@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { emailField, nameField, passwordField } from '@/lib/auth-schemas'
 import { isCountryCode, visitorCountry } from '@/lib/countries'
+import { isStandalone } from '@/lib/edition'
 import { signUpShop } from '@/lib/local-auth'
 import { blockCrossOrigin, clientInfo, errorResponse, isSelfHosted, jsonResponse, parseBody } from '@/lib/local-session'
 
@@ -10,7 +11,8 @@ export const dynamic = 'force-dynamic'
 
 // Public signup: creates a shop on a free trial and its owner account (unverified until the email link).
 export async function POST(request: Request) {
-  if (!isSelfHosted()) return jsonResponse(null, 'Not found.', 404)
+  // A standalone install is one shop, made on its first run (/setup).
+  if (!isSelfHosted() || isStandalone()) return jsonResponse(null, 'Not found.', 404)
   const blocked = await blockCrossOrigin(request)
   if (blocked) return blocked
   const body = await parseBody(request, z.object({

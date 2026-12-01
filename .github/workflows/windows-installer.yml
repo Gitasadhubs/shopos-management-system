@@ -1,0 +1,96 @@
+# Builds the Windows installer, installs it on a clean Windows machine and checks it works.
+#   A push to dev or a pull request that touches what the installer is made of: test only.
+#   Run by hand (Actions → Windows installer → Run workflow): the installer is kept as an artifact.
+#   Push a tag like v1.0.0: the same, and a draft release with the installer is made for you to publish.
+name: Windows installer
+
+on:
+  push:
+    # Path filters do not apply to tags, so a version tag always builds.
+    branches: [dev]
+    tags: ['v*.*.*']
+    paths: ['packaging/**', '.github/workflows/windows-installer.yml', 'package-lock.json', 'next.config.mjs', 'lib/**', 'proxy.ts']
+  workflow_dispatch:
+  pull_request:
+    paths: ['packaging/**', '.github/workflows/windows-installer.yml', 'package-lock.json', 'next.config.mjs', 'lib/**', 'proxy.ts']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build, install and test
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Inno Setup
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+      - name: Build
+        run: |
+          $arguments = @{ WorkDir = 'C:\shopos-build' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $arguments.Version = $env:GITHUB_REF_NAME.TrimStart('v') }
+          .\packaging\windows\build.ps1 @arguments
+      - name: Install silently
+        run: |
+          $setup = (Get-ChildItem dist-windows\ShopOS-Setup-*.exe).FullName
+          $run = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', "/LOG=$env:RUNNER_TEMP\setup.log" -Wait -PassThru
+          if ($run.ExitCode -ne 0) { throw "The installer ended with $($run.ExitCode)." }
+      - name: Use it
+        run: node packaging\windows\smoke-test.mjs (Get-Content "$env:ProgramData\ShopOS\config\url.txt")
+      - name: Back up, restore, and install again over it
+        run: |
+          $scripts = "$env:ProgramFiles\ShopOS\scripts"
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$scripts\backup.ps1"
+          if ($LASTEXITCODE -ne 0) { throw 'Backup failed.' }
+          $backup = (Get-ChildItem "$env:ProgramData\ShopOS\backups\shopos-*.zip" | Sort-Object Name | Select-Object -Last 1).FullName
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$scripts\restore.ps1" -Backup $backup -Yes
+          if ($LASTEXITCODE -ne 0) { throw 'Restore failed.' }
+          $setup = (Get-ChildItem dist-windows\ShopOS-Setup-*.exe).FullName
+          $run = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', "/LOG=$env:RUNNER_TEMP\upgrade.log" -Wait -PassThru
+          if ($run.ExitCode -ne 0) { throw "Installing over the top ended with $($run.ExitCode)." }
+          $url = Get-Content "$env:ProgramData\ShopOS\config\url.txt"
+          $health = Invoke-RestMethod "$url/api/health"
+          if (-not $health.ok) { throw 'Not healthy after installing again.' }
+          if ((Invoke-RestMethod "$url/api/auth/setup").data.needs_setup) { throw 'The shop was lost by installing again.' }
+      - name: Uninstall keeps the data
+        run: |
+          $run = Start-Process "$env:ProgramFiles\ShopOS\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait -PassThru
+          if ($run.ExitCode -ne 0) { throw "The uninstaller ended with $($run.ExitCode)." }
+          if (Get-Service ShopOSApp, ShopOSDatabase -ErrorAction SilentlyContinue) { throw 'Services were left behind.' }
+          if (-not (Test-Path "$env:ProgramData\ShopOS\database")) { throw 'The data was deleted.' }
+      - name: Logs
+        if: failure()
+        run: |
+          foreach ($file in "$env:RUNNER_TEMP\setup.log", "$env:RUNNER_TEMP\upgrade.log") { if (Test-Path $file) { "--- $file"; Get-Content $file -Tail 60 } }
+          Get-ChildItem "$env:ProgramData\ShopOS\logs\*", "$env:ProgramData\ShopOS\database\*.err" -ErrorAction SilentlyContinue | ForEach-Object { "--- $($_.Name)"; Get-Content $_.FullName -Tail 60 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ShopOS-Setup
+          path: dist-windows/
+          retention-days: 14
+
+  release:
+    name: Draft release
+    runs-on: ubuntu-24.04
+    needs: build
+    if: github.ref_type == 'tag'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ShopOS-Setup
+          path: dist
+      # A draft: nothing is public until you read it and press Publish.
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --title "ShopOS ${GITHUB_REF_NAME#v}" --notes "Windows installer. How to install, back up and update, docs/windows.md in the repository."
+        env:
+          GH_TOKEN: ${{ github.token }}
